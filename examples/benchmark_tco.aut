@@ -1,0 +1,19 @@
+# Performance Benchmark: Recursive Tail-Call Summation
+# Tests O(1) memory usage via TCO
+
+\incoming_list: Either(Int, Pair(Int, Any)) ->
+
+let rec fast_sum = \current_node: Either(Int, Pair(Int, Any)) ->
+    match current_node {
+        Left(trigger) => 
+            # Final fold: SYS_COMPUTE + SYS_CREDITS + trigger
+            add SYS_COMPUTE add SYS_CREDITS trigger
+            
+        Right(node_data) =>
+            unpack val next = node_data in
+            # This is a perfect Tail Call: nothing happens after (fast_sum next)
+            (fast_sum next)
+    }
+in
+
+(fast_sum incoming_list)

@@ -1,210 +1,138 @@
-// src/vm.rs
-
-use std::collections::HashMap;
 use crate::ir::IrNode;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
 pub enum Value {
     Int(i64),
     Float(f64),
     Pair(Box<Value>, Box<Value>),
-    Closure(String, IrNode, HashMap<String, Value>),
-    RecClosure(String, String, IrNode, HashMap<String, Value>), 
-}
-
-pub enum Trampoline {
-    Done(Value),
-    TailCall(HashMap<String, Value>, IrNode),
+    Left(Box<Value>),
+    Right(Box<Value>),
+    // rec_name allows the closure to re-inject itself for infinite recursion
+    Closure { param: String, body: Box<IrNode>, env: HashMap<String, Value>, rec_name: Option<String> },
 }
 
 pub struct VirtualMachine {}
 
 impl VirtualMachine {
-    pub fn new() -> Self {
-        Self {}
-    }
+    pub fn new() -> Self { VirtualMachine {} }
 
-    pub fn evaluate(
-        &mut self,
-        env: &HashMap<String, Value>,
-        node: &IrNode,
-    ) -> Result<Value, String> {
-        let mut current_env = env.clone();
-        let mut current_node = node.clone();
-
-        loop {
-            match self.step(&current_env, &current_node)? {
-                Trampoline::Done(val) => return Ok(val),
-                Trampoline::TailCall(next_env, next_node) => {
-                    current_env = next_env;
-                    current_node = next_node;
-                }
-            }
-        }
-    }
-
-    fn step(
-        &mut self,
-        env: &HashMap<String, Value>,
-        node: &IrNode,
-    ) -> Result<Trampoline, String> {
+    pub fn evaluate(&mut self, env: &HashMap<String, Value>, node: &IrNode) -> Result<Value, String> {
         match node {
-            IrNode::Int(n) => Ok(Trampoline::Done(Value::Int(*n))),
-            IrNode::Float(f) => Ok(Trampoline::Done(Value::Float(*f))),
-            
-            IrNode::Var(name) => {
-                let val = env.get(name).cloned().ok_or_else(|| format!("VM Error: Undefined variable '{}'", name))?;
-                Ok(Trampoline::Done(val))
-            }
+            IrNode::IntLiteral(n) => Ok(Value::Int(*n)),
+            IrNode::FloatLiteral(f) => Ok(Value::Float(*f)),
+            IrNode::Var(name) => env.get(name).cloned().ok_or_else(|| format!("Unbound variable: {}", name)),
             
             IrNode::Add(l, r) => {
-                let lv = self.evaluate(env, l)?;
-                let rv = self.evaluate(env, r)?;
-                match (lv, rv) {
-                    (Value::Int(a), Value::Int(b)) => Ok(Trampoline::Done(Value::Int(a + b))),
-                    (Value::Float(a), Value::Float(b)) => Ok(Trampoline::Done(Value::Float(a + b))),
-                    _ => Err("VM Error: Type mismatch in Addition".to_string()),
-                }
+                if let (Value::Int(a), Value::Int(b)) = (self.evaluate(env, l)?, self.evaluate(env, r)?) {
+                    Ok(Value::Int(a + b))
+                } else { Err("Math requires Int".into()) }
             }
-
             IrNode::Sub(l, r) => {
-                let lv = self.evaluate(env, l)?;
-                let rv = self.evaluate(env, r)?;
-                match (lv, rv) {
-                    (Value::Int(a), Value::Int(b)) => Ok(Trampoline::Done(Value::Int(a - b))),
-                    (Value::Float(a), Value::Float(b)) => Ok(Trampoline::Done(Value::Float(a - b))),
-                    _ => Err("VM Error: Type mismatch in Subtraction".to_string()),
-                }
+                if let (Value::Int(a), Value::Int(b)) = (self.evaluate(env, l)?, self.evaluate(env, r)?) {
+                    Ok(Value::Int(a - b))
+                } else { Err("Math requires Int".into()) }
             }
-
-            // NEW: Multiplication
             IrNode::Mul(l, r) => {
-                let lv = self.evaluate(env, l)?;
-                let rv = self.evaluate(env, r)?;
-                match (lv, rv) {
-                    (Value::Int(a), Value::Int(b)) => Ok(Trampoline::Done(Value::Int(a * b))),
-                    (Value::Float(a), Value::Float(b)) => Ok(Trampoline::Done(Value::Float(a * b))),
-                    _ => Err("VM Error: Type mismatch in Multiplication".to_string()),
-                }
+                if let (Value::Int(a), Value::Int(b)) = (self.evaluate(env, l)?, self.evaluate(env, r)?) {
+                    Ok(Value::Int(a * b))
+                } else { Err("Math requires Int".into()) }
             }
-
-            // NEW: Division (with zero-checking)
             IrNode::Div(l, r) => {
-                let lv = self.evaluate(env, l)?;
-                let rv = self.evaluate(env, r)?;
-                match (lv, rv) {
-                    (Value::Int(a), Value::Int(b)) => {
-                        if b == 0 { return Err("VM Error: Division by zero".to_string()); }
-                        Ok(Trampoline::Done(Value::Int(a / b)))
-                    },
-                    (Value::Float(a), Value::Float(b)) => {
-                        if b == 0.0 { return Err("VM Error: Division by zero".to_string()); }
-                        Ok(Trampoline::Done(Value::Float(a / b)))
-                    },
-                    _ => Err("VM Error: Type mismatch in Division".to_string()),
-                }
+                if let (Value::Int(a), Value::Int(b)) = (self.evaluate(env, l)?, self.evaluate(env, r)?) {
+                    if b == 0 { Err("Div by zero".into()) } else { Ok(Value::Int(a / b)) }
+                } else { Err("Math requires Int".into()) }
             }
-
+            
+            // LINEAR LOGIC RELATIONALS: Must return Left(0) or Right(0) to allow linear matching
+            IrNode::Ge(l, r) => {
+                if let (Value::Int(a), Value::Int(b)) = (self.evaluate(env, l)?, self.evaluate(env, r)?) {
+                    if a >= b { Ok(Value::Left(Box::new(Value::Int(0)))) } else { Ok(Value::Right(Box::new(Value::Int(0)))) }
+                } else { Err("Ge requires Int".into()) }
+            }
+            IrNode::Gt(l, r) => {
+                if let (Value::Int(a), Value::Int(b)) = (self.evaluate(env, l)?, self.evaluate(env, r)?) {
+                    if a > b { Ok(Value::Left(Box::new(Value::Int(0)))) } else { Ok(Value::Right(Box::new(Value::Int(0)))) }
+                } else { Err("Gt requires Int".into()) }
+            }
+            IrNode::Lt(l, r) => {
+                if let (Value::Int(a), Value::Int(b)) = (self.evaluate(env, l)?, self.evaluate(env, r)?) {
+                    if a < b { Ok(Value::Left(Box::new(Value::Int(0)))) } else { Ok(Value::Right(Box::new(Value::Int(0)))) }
+                } else { Err("Lt requires Int".into()) }
+            }
+            IrNode::Le(l, r) => {
+                if let (Value::Int(a), Value::Int(b)) = (self.evaluate(env, l)?, self.evaluate(env, r)?) {
+                    if a <= b { Ok(Value::Left(Box::new(Value::Int(0)))) } else { Ok(Value::Right(Box::new(Value::Int(0)))) }
+                } else { Err("Le requires Int".into()) }
+            }
             IrNode::Eq(l, r) => {
-                let lv = self.evaluate(env, l)?;
-                let rv = self.evaluate(env, r)?;
-                match (lv, rv) {
-                    (Value::Int(a), Value::Int(b)) => {
-                        Ok(Trampoline::Done(Value::Int(if a == b { 1 } else { 0 })))
-                    },
-                    (Value::Float(a), Value::Float(b)) => {
-                        Ok(Trampoline::Done(Value::Int(if a == b { 1 } else { 0 })))
-                    },
-                    _ => Err("VM Error: Type mismatch in Equality".to_string()),
-                }
+                if let (Value::Int(a), Value::Int(b)) = (self.evaluate(env, l)?, self.evaluate(env, r)?) {
+                    if a == b { Ok(Value::Left(Box::new(Value::Int(0)))) } else { Ok(Value::Right(Box::new(Value::Int(0)))) }
+                } else { Err("Eq requires Int".into()) }
             }
 
-            IrNode::Lam(param, body) => {
-                Ok(Trampoline::Done(Value::Closure(param.clone(), *body.clone(), env.clone())))
+            IrNode::Pair(l, r) => Ok(Value::Pair(Box::new(self.evaluate(env, l)?), Box::new(self.evaluate(env, r)?))),
+            IrNode::Left(v) => Ok(Value::Left(Box::new(self.evaluate(env, v)?))),
+            IrNode::Right(v) => Ok(Value::Right(Box::new(self.evaluate(env, v)?))),
+            
+            IrNode::Lambda { param, body } => {
+                Ok(Value::Closure { param: param.clone(), body: body.clone(), env: env.clone(), rec_name: None })
             }
-
-            IrNode::App(func, arg) => {
-                if let IrNode::Lam(bind_name, in_body) = &**func {
-                    if let IrNode::Lam(fn_param, fn_body) = &**arg {
-                        let rec_closure = Value::RecClosure(
-                            bind_name.clone(), 
-                            fn_param.clone(), 
-                            *fn_body.clone(), 
-                            env.clone()
-                        );
-                        let mut local_env = env.clone();
-                        local_env.insert(bind_name.clone(), rec_closure);
-                        
-                        return Ok(Trampoline::TailCall(local_env, *in_body.clone()));
+            
+            IrNode::App { func, arg } => {
+                let f_val = self.evaluate(env, func)?;
+                let a_val = self.evaluate(env, arg)?;
+                if let Value::Closure { param, body, mut env, rec_name } = f_val.clone() {
+                    env.insert(param, a_val);
+                    // Re-inject self for infinite recursion without stack overflow
+                    if let Some(name) = rec_name {
+                        env.insert(name, f_val);
                     }
-                }
-
-                let fv = self.evaluate(env, func)?;
-                let av = self.evaluate(env, arg)?;
-                match fv {
-                    Value::Closure(param, body, mut closure_env) => {
-                        closure_env.insert(param, av);
-                        Ok(Trampoline::TailCall(closure_env, body))
+                    self.evaluate(&env, &body)
+                } else { Err("App on non-closure".into()) }
+            }
+            
+            IrNode::Match { expr, l_var, l_body, r_var, r_body } => {
+                match self.evaluate(env, expr)? {
+                    Value::Left(v) => {
+                        let mut new_env = env.clone();
+                        new_env.insert(l_var.clone(), *v);
+                        self.evaluate(&new_env, l_body)
                     }
-                    Value::RecClosure(fn_name, param, body, mut closure_env) => {
-                        let self_ref = Value::RecClosure(fn_name.clone(), param.clone(), body.clone(), closure_env.clone());
-                        closure_env.insert(fn_name, self_ref);
-                        closure_env.insert(param, av);
-                        Ok(Trampoline::TailCall(closure_env, body))
+                    Value::Right(v) => {
+                        let mut new_env = env.clone();
+                        new_env.insert(r_var.clone(), *v);
+                        self.evaluate(&new_env, r_body)
                     }
-                    _ => Err("VM Error: Attempted to call a non-function".to_string())
+                    _ => Err("Match scrutinee must be Either".into()),
                 }
             }
-
-            IrNode::MkPair(l, r) => {
-                let lv = self.evaluate(env, l)?;
-                let rv = self.evaluate(env, r)?;
-                Ok(Trampoline::Done(Value::Pair(Box::new(lv), Box::new(rv))))
+            
+            IrNode::Let { var, val, body } => {
+                let v = self.evaluate(env, val)?;
+                let mut new_env = env.clone();
+                new_env.insert(var.clone(), v);
+                self.evaluate(&new_env, body)
             }
-
-            IrNode::Left(p) => {
-                if let Value::Pair(l, _) = self.evaluate(env, p)? {
-                    Ok(Trampoline::Done(*l))
-                } else {
-                    Err("VM Error: Expected a Pair for 'Left'".to_string())
+            
+            IrNode::LetRec { var, val, body } => {
+                let mut v = self.evaluate(env, val)?;
+                // Tag the closure with its own name so `App` can dynamically bind it
+                if let Value::Closure { ref mut rec_name, .. } = v {
+                    *rec_name = Some(var.clone());
                 }
+                let mut new_env = env.clone();
+                new_env.insert(var.clone(), v);
+                self.evaluate(&new_env, body)
             }
-
-            IrNode::Right(p) => {
-                if let Value::Pair(_, r) = self.evaluate(env, p)? {
-                    Ok(Trampoline::Done(*r))
-                } else {
-                    Err("VM Error: Expected a Pair for 'Right'".to_string())
-                }
-            }
-
-            IrNode::Unpack(v1, v2, p, body) => {
-                if let Value::Pair(l, r) = self.evaluate(env, p)? {
-                    let mut local_env = env.clone();
-                    local_env.insert(v1.clone(), *l);
-                    local_env.insert(v2.clone(), *r);
-                    
-                    Ok(Trampoline::TailCall(local_env, *body.clone()))
-                } else {
-                    Err("VM Error: Expected a Pair for 'Unpack'".to_string())
-                }
-            }
-
-            IrNode::Match(expr, l_var, l_body, r_var, r_body) => {
-                let match_val = self.evaluate(env, expr)?;
-                if let Value::Int(v) = match_val {
-                    if v != 0 {
-                        let mut local_env = env.clone();
-                        local_env.insert(l_var.clone(), Value::Int(v));
-                        Ok(Trampoline::TailCall(local_env, *l_body.clone()))
-                    } else {
-                        let mut local_env = env.clone();
-                        local_env.insert(r_var.clone(), Value::Int(v));
-                        Ok(Trampoline::TailCall(local_env, *r_body.clone()))
-                    }
-                } else {
-                    Err("VM Error: Match expression must evaluate to an Integer".to_string())
-                }
+            
+            IrNode::Unpack { a, b, pair, body } => {
+                if let Value::Pair(lv, rv) = self.evaluate(env, pair)? {
+                    let mut new_env = env.clone();
+                    new_env.insert(a.clone(), *lv);
+                    new_env.insert(b.clone(), *rv);
+                    self.evaluate(&new_env, body)
+                } else { Err("Unpack requires Pair".into()) }
             }
         }
     }

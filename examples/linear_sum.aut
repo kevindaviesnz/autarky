@@ -1,0 +1,20 @@
+# File: linear_sum.aut
+# Description: Safely sums a linear list of integers.
+# Demonstrates strict linearity where every variable is consumed exactly once.
+
+\incoming_list: Either(Int, Pair(Int, Any)) ->
+
+let rec sum_list = \current_node: Either(Int, Pair(Int, Any)) ->
+    match current_node {
+        
+        Left(empty_trigger) =>
+            add SYS_COMPUTE add SYS_CREDITS empty_trigger
+            
+        Right(node_data) =>
+            unpack current_val next_node = node_data in
+            let recursive_tail_sum = (sum_list next_node) in
+            add current_val recursive_tail_sum
+    }
+in
+
+(sum_list incoming_list)

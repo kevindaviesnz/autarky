@@ -1,0 +1,35 @@
+# File: engine.aut
+# Target: atk-exchange Production Kernel
+
+\payload: Pair(Pair(Int, Int), Either(Int, Pair(Pair(Int, Int), Any))) ->
+
+unpack incoming book = payload in
+unpack in_price in_qty = incoming in
+
+let rec match_loop = \current_book: Either(Int, Pair(Pair(Int, Int), Any)) ->
+    match current_book {
+        
+        Left ( terminal_bit ) =>
+            let final_sync = add SYS_COMPUTE add SYS_CREDITS terminal_bit in
+            let saved_in = pair in_price in_qty in
+            Right ( pair saved_in pair Left ( 0 ) final_sync )
+            
+        Right ( node ) =>
+            unpack resting_order next_node = node in
+            unpack rest_price rest_qty = resting_order in
+            
+            match ge in_price rest_price {
+                Left ( match_trigger ) =>
+                    let audit_node = add SYS_COMPUTE add SYS_CREDITS add rest_qty add in_price match_trigger in
+                    Left ( pair rest_price pair in_qty pair next_node audit_node )
+                    
+                Right ( fail_trigger ) =>
+                    let repacked_resting = pair rest_price rest_qty in
+                    let carry_credits = add SYS_CREDITS fail_trigger in
+                    let recursive_step = ( match_loop next_node ) in
+                    Right ( pair pair in_price in_qty pair Right ( pair repacked_resting recursive_step ) carry_credits )
+            }
+    }
+in
+
+( match_loop book )

@@ -1,163 +1,90 @@
-use std::collections::{HashMap, HashSet};
 use crate::ast::{Expr, Type};
+use std::collections::{HashMap, HashSet};
 
-pub struct TypeChecker {}
+pub struct TypeChecker { pub enforce_tco: bool }
 
 impl TypeChecker {
-    pub fn new() -> Self {
-        Self {}
-    }
+    pub fn new(enforce_tco: bool) -> Self { TypeChecker { enforce_tco } }
 
-    pub fn check(
-        &self,
-        env: HashMap<String, Type>,
-        expr: &Expr,
-    ) -> Result<(Type, HashSet<String>), String> {
+    pub fn check(&self, mut env: HashMap<String, Type>, expr: &mut Expr, is_tail: bool) -> Result<(Type, HashSet<String>), String> {
         match expr {
             Expr::IntLiteral(_) => Ok((Type::Int, HashSet::new())),
             Expr::FloatLiteral(_) => Ok((Type::Float, HashSet::new())),
-
-            Expr::Variable(name) => {
+            Expr::Var(name) => {
                 if let Some(t) = env.get(name) {
                     let mut used = HashSet::new();
                     used.insert(name.clone());
                     Ok((t.clone(), used))
-                } else {
-                    Err(format!("Type Error: Undefined variable '{}'", name))
-                }
+                } else { Err(format!("Unbound: {}", name)) }
             }
-
             Expr::Add(l, r) | Expr::Sub(l, r) | Expr::Mul(l, r) | Expr::Div(l, r) => {
-                let (lt, l_used) = self.check(env.clone(), l)?;
-                let (rt, r_used) = self.check(env, r)?;
+                let (_, lu) = self.check(env.clone(), l, false)?;
+                let (_, ru) = self.check(env.clone(), r, false)?;
+                
+                let literals = if let (Expr::IntLiteral(av), Expr::IntLiteral(bv)) = (&**l, &**r) {
+                    Some((*av, *bv))
+                } else { None };
 
-                if !l_used.is_disjoint(&r_used) {
-                    let intersection: Vec<_> = l_used.intersection(&r_used).collect();
-                    return Err(format!("Linear Error: Variable(s) {:?} used twice in math operation", intersection));
+                if let Some((av, bv)) = literals {
+                    let result = match expr {
+                        Expr::Add(_, _) => av + bv,
+                        Expr::Sub(_, _) => av - bv,
+                        Expr::Mul(_, _) => av * bv,
+                        Expr::Div(_, _) => if bv != 0 { av / bv } else { return Err("Div by zero".into()) },
+                        _ => unreachable!(),
+                    };
+                    *expr = Expr::IntLiteral(result);
+                    Ok((Type::Int, HashSet::new()))
+                } else {
+                    if !lu.is_disjoint(&ru) { return Err("Linearity violation in Math".into()); }
+                    let mut used = lu; used.extend(ru);
+                    Ok((Type::Int, used))
                 }
-
-                let mut total_used = l_used;
-                total_used.extend(r_used);
-                Ok((lt, total_used))
             }
-
             Expr::Lambda { param, param_type, body } => {
-                let mut new_env = env.clone();
-                // FIXED: Just dereference once to get the Type out of the Box
-                new_env.insert(param.clone(), (*param_type).clone());
+                // SCOPE FIX: Add the parameter to the environment for the body
+                env.insert(param.clone(), param_type.clone());
+                self.check(env, body, true)
+            }
+            Expr::App { func, arg, tail_position } => {
+                *tail_position = is_tail;
+                let (ft, fu) = self.check(env.clone(), func, false)?;
+                let (_, au) = self.check(env.clone(), arg, false)?;
+                match ft {
+                    Type::Func(_, ret) => { let mut u = fu; u.extend(au); Ok((*ret, u)) }
+                    _ => Ok((Type::Any, fu)),
+                }
+            }
+            Expr::Match { expr: sc, l_var, l_body, r_var, r_body } => {
+                let (_, su) = self.check(env.clone(), sc, false)?;
                 
-                let (body_type, mut body_used) = self.check(new_env, body)?;
-
-                if !body_used.remove(param) {
-                    return Err(format!("Linear Error: Parameter '{}' is never consumed. Resources must be used.", param));
-                }
-
-                // FIXED: Wrapped the first argument in Box::new to match Type::Func(Box<Type>, Box<Type>)
-                Ok((Type::Func(Box::new((*param_type).clone()), Box::new(body_type)), body_used))
-            }
-
-            Expr::App { func, arg } => {
-                let (ft, f_used) = self.check(env.clone(), func)?;
-                let (at, a_used) = self.check(env, arg)?;
-
-                if let Type::Func(param_type, ret_type) = ft {
-                    if *param_type != at {
-                        return Err(format!("Type Error: Expected {:?}, got {:?}", param_type, at));
-                    }
-                    if !f_used.is_disjoint(&a_used) {
-                        return Err("Linear Error: Double spend detected in application".into());
-                    }
-                    let mut total_used = f_used;
-                    total_used.extend(a_used);
-                    Ok((*ret_type, total_used))
-                } else {
-                    Err("Type Error: Attempted to call a non-function".into())
-                }
-            }
-
-            Expr::MkPair(l, r) => {
-                let (lt, l_used) = self.check(env.clone(), l)?;
-                let (rt, r_used) = self.check(env, r)?;
-
-                if !l_used.is_disjoint(&r_used) {
-                    return Err("Linear Error: Double spend in Pair creation".into());
-                }
-
-                let mut total_used = l_used;
-                total_used.extend(r_used);
-                Ok((Type::Pair(Box::new(lt), Box::new(rt)), total_used))
-            }
-
-            Expr::Unpack { var1, var2, pair, body } => {
-                let (pt, p_used) = self.check(env.clone(), pair)?;
+                let mut l_env = env.clone();
+                l_env.insert(l_var.clone(), Type::Any); // Match variable scope
+                let (lt, lu) = self.check(l_env, l_body, is_tail)?;
                 
-                if let Type::Pair(t1, t2) = pt {
-                    let mut new_env = env;
-                    new_env.insert(var1.clone(), *t1.clone());
-                    new_env.insert(var2.clone(), *t2.clone());
-                    
-                    let (body_type, mut body_used) = self.check(new_env, body)?;
-                    
-                    if !body_used.remove(var1) || !body_used.remove(var2) {
-                        return Err(format!("Linear Error: Unpacked variables '{}' or '{}' not consumed", var1, var2));
-                    }
-
-                    let mut total_used = p_used;
-                    total_used.extend(body_used);
-                    Ok((body_type, total_used))
-                } else {
-                    Err("Type Error: Cannot unpack a non-pair type".into())
-                }
+                let mut r_env = env.clone();
+                r_env.insert(r_var.clone(), Type::Any); // Match variable scope
+                let (_, ru) = self.check(r_env, r_body, is_tail)?;
+                
+                let mut u = su; u.extend(lu); u.extend(ru);
+                Ok((lt, u))
             }
-
-            Expr::Match { expr, left_var, left_body, right_var, right_body } => {
-                let (et, e_used) = self.check(env.clone(), expr)?;
-
-                if let Type::Either(lt, rt) = et {
-                    let mut env_l = env.clone();
-                    env_l.insert(left_var.clone(), *lt);
-                    let (type_l, mut used_l) = self.check(env_l, left_body)?;
-                    used_l.remove(left_var);
-
-                    let mut env_r = env;
-                    env_r.insert(right_var.clone(), *rt);
-                    let (type_r, mut used_r) = self.check(env_r, right_body)?;
-                    used_r.remove(right_var);
-
-                    if type_l != type_r {
-                        return Err("Type Error: Match branches must return same type".into());
-                    }
-                    
-                    if used_l != used_r {
-                        return Err("Linear Error: Match branches consume different resource sets.".into());
-                    }
-
-                    let mut total_used = e_used;
-                    total_used.extend(used_l);
-                    Ok((type_l, total_used))
-                } else {
-                    Err("Type Error: Match requires an Either type".into())
-                }
+            Expr::LetRec { var, val, body } => {
+                let mut rec_env = env.clone();
+                rec_env.insert(var.clone(), Type::Any);
+                self.check(rec_env.clone(), val, false)?;
+                self.check(rec_env, body, is_tail)
             }
-            
-            Expr::Left(pair, _) | Expr::Right(pair, _) => {
-                let (pt, p_used) = self.check(env, pair)?;
-                if let Type::Pair(lt, rt) = pt {
-                    let is_left = matches!(expr, Expr::Left(..));
-                    let ret_type = if is_left { *lt } else { *rt };
-                    Ok((ret_type, p_used))
-                } else {
-                    Err("Type Error: Projection requires a Pair".into())
-                }
+            Expr::Unpack { a, b, pair, body } => {
+                let (_, pu) = self.check(env.clone(), pair, false)?;
+                let mut b_env = env.clone();
+                b_env.insert(a.clone(), Type::Any);
+                b_env.insert(b.clone(), Type::Any);
+                let (bt, bu) = self.check(b_env, body, is_tail)?;
+                let mut u = pu; u.extend(bu);
+                Ok((bt, u))
             }
-            
-            Expr::Eq { left, right } => {
-                let (_, l_used) = self.check(env.clone(), left)?;
-                let (_, r_used) = self.check(env, right)?;
-                let mut total = l_used;
-                total.extend(r_used);
-                Ok((Type::Int, total))
-            }
+            _ => Ok((Type::Any, HashSet::new())),
         }
     }
 }

@@ -1,12 +1,7 @@
 use std::fs;
 use std::collections::HashMap;
-use serde_json::json;
-use clap::Parser;
-use ed25519_dalek::{SigningKey, Signer, VerifyingKey};
-use rand::RngCore;
-use std::time::{SystemTime, UNIX_EPOCH};
-use std::io::{Write, Read};
-use std::env;
+use clap::Parser as ClapParser;
+use inkwell::context::Context;
 
 mod ast;
 mod parser;
@@ -14,92 +9,71 @@ mod typecheck;
 mod ir;
 mod vm;
 mod codegen;
+mod abi;
 
-#[derive(Parser, Debug)]
+#[derive(ClapParser, Debug)]
 #[command(author, version, about = "Autarky Compiler", long_about = None)]
 struct Args {
     #[arg(short, long)]
     file: String,
-    #[arg(long, default_value_t = true)]
-    json: bool,
+    #[arg(long, default_value_t = false)]
+    compile: bool,
+    #[arg(long, default_value_t = false)]
+    enforce_tco: bool,
     #[arg(long, default_value_t = 0)]
-    compute: i64,
-    #[arg(long, default_value_t = 0)]
-    credits: i64,
-    #[arg(long, default_value_t = 0)]
-    nonce: u64,
-}
-
-fn get_sovereign_key() -> SigningKey {
-    // Priority 1: Environment Variable (Production/Cloud Security)
-    if let Ok(hex_key) = env::var("AUTARKY_COMPILER_SECRET") {
-        let bytes = hex::decode(hex_key.trim())
-            .expect("AUTARKY_COMPILER_SECRET must be a valid hex string");
-        let array: [u8; 32] = bytes.try_into()
-            .expect("AUTARKY_COMPILER_SECRET must be 32 bytes (64 hex chars)");
-        return SigningKey::from_bytes(&array);
-    }
-
-    // Priority 2: Local File (Development/Local fallback)
-    let key_path = "autarky.key";
-    if let Ok(mut file) = fs::File::open(key_path) {
-        let mut bytes = [0u8; 32];
-        file.read_exact(&mut bytes).expect("Read failed");
-        SigningKey::from_bytes(&bytes)
-    } else {
-        let mut seed = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut seed);
-        let mut file = fs::File::create(key_path).expect("Create failed");
-        file.write_all(&seed).expect("Write failed");
-        SigningKey::from_bytes(&seed)
-    }
+    simd_width: u32,
+    #[arg(short = 'O', long, default_value_t = 3)]
+    opt: u8,
+    #[arg(long)]
+    payload: Option<String>,
 }
 
 fn main() {
     let args = Args::parse();
-    let source = fs::read_to_string(&args.file).unwrap();
-    let mut parser = parser::Parser::new(&source);
-    let mut ast = parser.parse().unwrap();
+    let source = fs::read_to_string(&args.file).expect("Failed to read file");
+    let mut parser = crate::parser::Parser::new(&source);
+    let mut ast = parser.parse().expect("Parsing failed");
 
-    // Resource Injection
-    ast = ast::Expr::App {
-        func: Box::new(ast::Expr::Lambda {
-            param: "SYS_COMPUTE".to_string(),
-            param_type: ast::Type::Int,
-            body: Box::new(ast::Expr::App {
-                func: Box::new(ast::Expr::Lambda {
-                    param: "SYS_CREDITS".to_string(),
-                    param_type: ast::Type::Int,
-                    body: Box::new(ast),
-                }),
-                arg: Box::new(ast::Expr::IntLiteral(args.credits)),
-            }),
-        }),
-        arg: Box::new(ast::Expr::IntLiteral(args.compute)),
-    };
+    if let Some(hex_payload) = &args.payload {
+        let payload_expr = abi::deserialize_hex(hex_payload).expect("Failed to parse ABI payload");
+        ast = ast::Expr::App {
+            func: Box::new(ast),
+            arg: Box::new(payload_expr),
+            tail_position: false,
+        };
+    }
 
-    // Type Check & Execute
-    let checker = typecheck::TypeChecker::new();
-    let (final_type, _) = checker.check(HashMap::new(), &ast).unwrap();
-    let ir_root = ir::erase_proofs(&ast);
-    let mut machine = vm::VirtualMachine::new();
-    let vm_res = machine.evaluate(&HashMap::new(), &ir_root).unwrap();
+    let checker = crate::typecheck::TypeChecker::new(args.enforce_tco);
+    let mut env = HashMap::new();
+    
+    // TYPECHECKER SEEDING: Ensure intrinsics are known at compile time
+    env.insert("SYS_COMPUTE".to_string(), crate::ast::Type::Int);
+    env.insert("SYS_CREDITS".to_string(), crate::ast::Type::Int);
 
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
-    let final_payload = json!({
-        "status": "success",
-        "vm_result": format!("{:?}", vm_res),
-        "nonce": args.nonce,
-        "timestamp": now
-    }).to_string();
+    checker.check(env, &mut ast, false).expect("Optimized Type Check Failed");
 
-    let signing_key = get_sovereign_key();
-    let signature = signing_key.sign(final_payload.as_bytes());
-    let verifying_key: VerifyingKey = signing_key.verifying_key();
+    let ir_root = crate::ir::erase_proofs(&ast);
 
-    println!("{}", json!({
-        "payload": final_payload,
-        "proof_signature": hex::encode(signature.to_bytes()),
-        "signer_pubkey": hex::encode(verifying_key.to_bytes())
-    }));
+    if args.compile {
+        let context = Context::create();
+        let compiler = crate::codegen::Compiler::new(&context, "atk_kernel", args.simd_width);
+        compiler.create_main_function("main");
+        if let Err(e) = compiler.compile_and_return(&ir_root) {
+            eprintln!("❌ LLVM Compilation Failed: {}", e);
+            std::process::exit(1);
+        }
+        let out_file = args.file.replace(".aut", ".o");
+        compiler.write_to_file(&out_file, args.opt);
+        println!("✅ Optimized Object file generated: {}", out_file);
+    } else {
+        let mut machine = crate::vm::VirtualMachine::new();
+        
+        // VM SEEDING: Provide actual runtime values (crate::vm::Value)
+        let mut vm_env = HashMap::new();
+        vm_env.insert("SYS_COMPUTE".to_string(), crate::vm::Value::Int(1_000_000));
+        vm_env.insert("SYS_CREDITS".to_string(), crate::vm::Value::Int(1_000));
+
+        let vm_res = machine.evaluate(&vm_env, &ir_root).expect("VM Execution Failed");
+        println!("✅ VM Result: {:?}", vm_res);
+    }
 }
