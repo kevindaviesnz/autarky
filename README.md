@@ -1,62 +1,157 @@
-# Autarky (Project Ouroboros)
+# Autarky
 
-Autarky is a statically typed, functional systems programming language built on a strict **Linear Type System**. 
+**A statically typed, functional programming language built on Linear Logic — where the compiler mathematically guarantees memory safety, with no Garbage Collector and no manual memory management.**
 
-It is designed for domains where correctness is critical and failure is catastrophic. By treating variables as physical resources that must be consumed exactly once, Autarky mathematically guarantees memory safety and eliminates the need for a Garbage Collector.
+> *Internal codename: Project Ouroboros*
 
+---
 
+## Overview
 
-## ⚡ Core Philosophy
+Autarky is a systems programming language that treats every variable as a physical resource. The compiler enforces a strict rule: **every bound variable must be consumed exactly once.** This single constraint eliminates entire classes of bugs — memory leaks, use-after-free errors, and data races — at compile time, before your code ever runs.
 
-* **Zero Garbage Collection:** Memory is perfectly managed at compile-time. There are no runtime GC pauses, making execution 100% deterministic.
-* **The "Scope Janitor":** If you forget to use a variable (memory leak) or try to use a variable twice (double-free/data race), the compiler will panic and refuse to build your code. 
-* **Proof Erasure:** Once the compiler mathematically proves your program is safe, it strips all type metadata. The resulting bytecode runs with zero overhead.
-* **Self-Hosting (The Singularity):** Autarky is capable of compiling itself. The compiler understands its own linear logic.
+Unlike languages that rely on a Garbage Collector (Go, Java, Python) or manual allocation (C, C++), Autarky proves memory safety through *Linear Type Theory*. Once the proof is complete, all type metadata is stripped from the output, leaving lean, deterministic bytecode with zero runtime overhead.
 
-## 🚀 Quick Start
+Autarky v1.0.0 is **self-hosting**: the compiler can compile its own source code.
 
-Ensure you have [Rust](https://www.rust-lang.org/) installed, then clone the repository and run the compiler:
+---
+
+## Core Principles
+
+| Principle | Description |
+|---|---|
+| **Linear Types** | Every variable is consumed exactly once. Unused variables and double-uses are compile-time errors. |
+| **No Garbage Collector** | Memory lifetimes are proven at compile time. There are no runtime GC pauses; execution is fully deterministic. |
+| **Proof Erasure** | The compiler verifies safety, then discards all type metadata. The resulting bytecode carries zero overhead from the type system. |
+| **Self-Hosting** | The Autarky compiler can compile its own source. This is the primary maturity benchmark for any language implementation. |
+
+---
+
+## Quick Start
+
+**Prerequisites:** [Rust](https://www.rust-lang.org/) (stable toolchain)
 
 ```bash
-git clone [https://github.com/yourusername/autarky.git](https://github.com/yourusername/autarky.git)
+# Clone the repository
+git clone https://github.com/yourusername/autarky.git
 cd autarky
+
+# Build the compiler
 cargo build --release
-To run an Autarky script through the built-in Virtual Machine:
 
-Bash
-cargo run --release -- --file examples/hello.aut
-📖 Documentation
-Whether you are writing your first linear program or looking to contribute to the compiler's core, start here:
+# Run an Autarky program through the built-in VM
+cargo run --release -- --file examples/01_tuple_math.aut
+```
 
-The Language Tutorial: Learn how to think in linear types, unpack pairs, and manage state without mutating variables.
+**Expected output for a passing program:**
 
-Syntax Cheat Sheet: A quick reference guide for Autarky's keywords and grammar.
+```
+✅ Type Check Passed
+✅ Proof Erasure Complete
+🚀 Executing...
+```
 
-Project FAQ: Answers to common questions about Substructural Logic, Branch Equivalence, and the "Ouroboros" cycle.
+---
 
-Contributor Guide: Read this before submitting a Pull Request. Learn how our AST is structured and how to interface with the Type Checker.
+## Language at a Glance
 
-💻 Example: The Linear Timeline
-In Autarky, variables cannot be duplicated or dropped. They must flow perfectly from creation to destruction.
+Autarky programs are composed of lambda functions. The compiler tracks every variable through its entire lifetime.
 
-Code snippet
-// A function that buys a coffee. 
-// It strictly consumes a Token (Int) and returns a Pair containing the Coffee and the Change.
-\buy_coffee : (Int -> Pair Int Int) .
+### Functions
 
-  // The user's wallet containing a single Token
-  \my_token : Int . 
+```autarky
+// A function that takes an Int and adds 10.
+// x is used exactly once — the compiler accepts this.
+\x : Int .
+  x + 10
+```
 
-    // We must unpack the result and strictly consume BOTH the coffee and the change.
-    unpack (buy_coffee my_token) into coffee, change in
-      
-      // We bundle them back up to satisfy the compiler's requirement that nothing is lost.
-      mkpair coffee change
-🗺️ Roadmap: The LLVM Backend
-Autarky currently compiles to a custom bytecode executed by our own stack-based Virtual Machine.
+### Pairs (Tuples)
 
-To secure your Autarky deployment, you must configure the AUTARKY_COMPILER_SECRET environment variable, which serves as the network's root of trust for all minting operations. This secret must be a cryptographically secure 32-byte value, represented as a 64-character hexadecimal string. To generate a compliant secret, you should use a secure random generator by running the command openssl rand -hex 32 in your terminal. Once generated, this value must be kept strictly private;
+```autarky
+// Unpack a pair and swap its elements.
+\p : Pair Int Int .
+  unpack p into a, b in
+    mkpair b a
+```
 
-Next Major Milestone: We are actively replacing the VM with a native LLVM Backend (via the inkwell crate). Because Autarky's linear types map flawlessly onto LLVM's Static Single Assignment (SSA) form, this upgrade will allow Autarky to compile directly into highly optimized x86_64 and ARM machine code. Check the issues tab if you want to help us bridge the FFI boundary!
+### Branching (Sum Types)
 
-Project Ouroboros — Digital Physics, enforced at compile-time.
+```autarky
+// Both branches must consume the same set of outer variables.
+\coin_flip : Either Int Int .
+  match coin_flip with
+    Left  heads_val => heads_val + 100
+  | Right tails_val => tails_val - 50
+```
+
+### Closures
+
+```autarky
+// The inner function captures y. Ownership transfers to the closure.
+\y : Int .
+  (\x : Int . x + y)
+```
+
+See [`docs/tutorial.md`](docs/tutorial.md) for a full introduction and [`docs/cheatsheet.md`](docs/cheatsheet.md) for a syntax reference.
+
+---
+
+## Compiler Errors
+
+The Autarky type checker enforces linearity and will refuse to compile programs that violate it.
+
+| Error | Cause |
+|---|---|
+| `Variable Leaked` | A bound variable was never used before the function returned. |
+| `Unbound Variable` | A variable was used after it had already been consumed, or it was never bound. |
+| `Branch Mismatch` | A `match` expression consumed different sets of outer variables across its branches. |
+
+---
+
+## Documentation
+
+| Document | Purpose |
+|---|---|
+| [`docs/tutorial.md`](docs/tutorial.md) | Step-by-step introduction to linear programming in Autarky |
+| [`docs/cheatsheet.md`](docs/cheatsheet.md) | Quick-reference syntax guide |
+| [`docs/faq.md`](docs/faq.md) | Answers to common questions about Linear Logic and the compiler |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Architecture overview and contributor guide |
+| [`WHITEPAPER.md`](WHITEPAPER.md) | Technical design and development history |
+| [`LANGUAGE.md`](LANGUAGE.md) | Terminology, naming conventions, and style guide |
+
+---
+
+## Roadmap
+
+Autarky currently targets a custom stack-based Virtual Machine. The next major milestone is a **native LLVM backend**.
+
+### LLVM Backend (Active)
+
+Because Autarky's IR is already in a simplified, memory-safe form after Proof Erasure, its nodes map cleanly onto LLVM's Static Single Assignment (SSA) form. The planned integration uses the [`inkwell`](https://github.com/TheDan64/inkwell) crate to produce native `x86_64` and `ARM64` binaries from the existing IR.
+
+**To contribute:** See the LLVM section in [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+---
+
+## Project Status
+
+| Milestone | Status |
+|---|---|
+| Lexer, Parser, AST | ✅ Complete |
+| Linear Type Checker | ✅ Complete |
+| Proof Erasure (IR) | ✅ Complete |
+| Bytecode Generator | ✅ Complete |
+| Stack-Based VM | ✅ Complete |
+| Self-Hosting (Ouroboros Cycle) | ✅ Complete — v1.0.0 |
+| Native LLVM Backend | 🔄 In Progress |
+
+---
+
+## License
+
+MIT — see [`LICENSE.md`](LICENSE.md).
+
+Authorship disclosure: This project was produced through a human-directed AI process under the oversight of Kevin Davies. The protocol architecture, source code, and technical design were developed in collaboration with Gemini Pro (Google DeepMind). The written documentation — including this whitepaper, the README, and supporting materials — was drafted using Claude (Anthropic). All AI-generated outputs were produced under the author's direct direction and reviewed prior to publication.
+
+Copyright © 2026 Kevin Davies.
